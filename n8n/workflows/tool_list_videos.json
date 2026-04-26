@@ -1,0 +1,137 @@
+{
+  "name": "tool_list_videos",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "pg1",
+      "name": "List Videos DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT video_id, title, uploader, duration, status, created_at\nFROM youtube_videos\nORDER BY created_at DESC\nLIMIT {{ Math.min($('Parse Input').first().json.limit || 20, 50) }}\nOFFSET {{ $('Parse Input').first().json.offset || 0 }};",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "pg2",
+      "name": "Count Total Videos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT count(*)::int as total FROM youtube_videos;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code1",
+      "name": "Format List Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst items = $('List Videos DB').all();\nconst count = $('Count Total Videos').first().json.total;\nconst q = $('Parse Input').first().json || {};\nconst videos = items.map(i => ({\n  video_id: i.json.video_id,\n  title: i.json.title,\n  uploader: i.json.uploader,\n  duration: i.json.duration,\n  status: i.json.status,\n  created_at: i.json.created_at\n}));\nreturn [{ json: {\n  total: count,\n  limit: Math.min(q.limit || 20, 50),\n  offset: q.offset || 0,\n  videos\n}}];\n"
+      }
+    },
+    {
+      "id": "parse-input-node",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\nif (!q.url && q.input) q.url = q.input;\nif (!q.video_id && q.input) q.video_id = q.input;\nreturn [{ json: q }];"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Videos DB": {
+      "main": [
+        [
+          {
+            "node": "Count Total Videos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Total Videos": {
+      "main": [
+        [
+          {
+            "node": "Format List Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "List Videos DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "pinData": null
+}

@@ -1,0 +1,280 @@
+{
+  "name": "tool_analyze_frames",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "pg_cache",
+      "name": "Check Frames Cache",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT content FROM youtube_analyses WHERE video_id = '{{ $('Parse Input').first().json.video_id }}' AND output_type = 'frames' ORDER BY created_at DESC LIMIT 1;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "if_cached",
+      "name": "Frames Cached?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.content }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "code_cached",
+      "name": "Return Cached Frames",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nreturn [{ json: { video_id: q.video_id, cached: true, content: row.content } }];\n"
+      }
+    },
+    {
+      "id": "pg_video",
+      "name": "Get Video Info",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        800,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT video_id, title, duration, url FROM youtube_videos WHERE video_id = '{{ $('Parse Input').first().json.video_id }}' LIMIT 1;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code_frames",
+      "name": "Extract Frames",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst { execSync } = require('child_process');\nconst fs = require('fs');\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nconst dataDir = '/data/youtube';\nconst videoDir = `${dataDir}/${row.video_id}`;\nconst framesDir = `${videoDir}/frames`;\n\nif (!row.video_id) throw new Error(`Video ${q.video_id} not found. Run ingest_video first.`);\n\n// Find existing video file\nlet videoFile = null;\ntry {\n  const files = fs.readdirSync(videoDir);\n  const vf = files.find(f => /\\.(mp4|webm|mkv)$/.test(f));\n  if (vf) videoFile = `${videoDir}/${vf}`;\n} catch(e) {}\n\n// Download video if not present\nif (!videoFile && row.url) {\n  try {\n    execSync(\n      `yt-dlp --js-runtimes node --remote-components ejs:github --cookies /tmp/yt-cookies.txt` +\n      ` -f \"bestvideo[height<=480][ext=mp4]+bestaudio/best[height<=480]/best\"` +\n      ` -o \"${videoDir}/video.%(ext)s\" \"${row.url}\" 2>&1`,\n      { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024, timeout: 600000, shell: '/bin/sh' }\n    );\n    const files2 = fs.readdirSync(videoDir);\n    const vf2 = files2.find(f => /\\.(mp4|webm|mkv)$/.test(f));\n    if (vf2) videoFile = `${videoDir}/${vf2}`;\n  } catch(e) {}\n}\n\nlet frames = [];\nlet extractLog = '';\n\n// Check if frames already extracted\ntry {\n  const existing = fs.readdirSync(framesDir).filter(f => f.endsWith('.jpg'));\n  if (existing.length > 0) {\n    frames = existing.sort().slice(0, 60).map(f => `${framesDir}/${f}`);\n    return [{ json: { ...row, frames_dir: framesDir, frame_files: frames, frame_count: frames.length, extract_log: 'cached_frames' } }];\n  }\n} catch(e) {}\n\nif (videoFile) {\n  // Compute interval in JS to avoid shell variable interpolation issues\n  const duration = row.duration || 120;\n  const interval = Math.max(10, Math.floor(duration / 30));\n  try {\n    extractLog = execSync(\n      `mkdir -p \"${framesDir}\" && ` +\n      `ffmpeg -i \"${videoFile}\" -vf \"fps=1/${interval}\" -frames:v 60 \"${framesDir}/frame_%04d.jpg\" -y -loglevel error 2>&1 && echo \"OK\"`,\n      { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024, timeout: 300000, shell: '/bin/sh' }\n    );\n  } catch(e) {\n    extractLog = e.message;\n  }\n  try {\n    const files3 = fs.readdirSync(framesDir).filter(f => f.endsWith('.jpg'));\n    frames = files3.sort().slice(0, 60).map(f => `${framesDir}/${f}`);\n  } catch(e) {}\n}\n\nreturn [{ json: { ...row, frames_dir: framesDir, frame_files: frames, frame_count: frames.length, extract_log: extractLog.trim() } }];\n"
+      }
+    },
+    {
+      "id": "code_analyze",
+      "name": "Analyze Frames with Vision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst https = require('https');\nconst fs = require('fs');\nconst videoData = $input.first().json;\nconst frameFiles = videoData.frame_files || [];\nif (frameFiles.length === 0) {\n  return [{ json: {\n    video_id: videoData.video_id,\n    title: videoData.title,\n    frame_count: 0,\n    timeline: [],\n    summary: 'No frames available for analysis.',\n    model_used: 'none'\n  }}];\n}\nfunction readFileAsBase64(path) {\n  return fs.readFileSync(path).toString('base64');\n}\nfunction callGroqVision(base64, prompt, apiKey) {\n  return new Promise((resolve, reject) => {\n    const body = JSON.stringify({\n      model: 'meta-llama/llama-4-scout-17b-16e-instruct',\n      messages: [{\n        role: 'user',\n        content: [\n          { type: 'text', text: prompt },\n          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } }\n        ]\n      }],\n      max_tokens: 200\n    });\n    const req = https.request({\n      hostname: 'api.groq.com',\n      path: '/openai/v1/chat/completions',\n      method: 'POST',\n      headers: {\n        'Authorization': `Bearer ${apiKey}`,\n        'Content-Type': 'application/json',\n        'Content-Length': Buffer.byteLength(body)\n      }\n    }, res => {\n      let data = '';\n      res.on('data', c => data += c);\n      res.on('end', () => {\n        try { resolve(JSON.parse(data)); } catch(e) { resolve({ choices: [{ message: { content: 'Parse error' } }] }); }\n      });\n    });\n    req.on('error', reject);\n    req.write(body);\n    req.end();\n  });\n}\nconst groqKey = 'YOUR_GROQ_API_KEY';\nconst timeline = [];\nconst sampleFrames = frameFiles.slice(0, 20); // analyze max 20 frames\nfor (let i = 0; i < sampleFrames.length; i++) {\n  try {\n    const base64 = readFileAsBase64(sampleFrames[i]);\n    const prompt = `Briefly describe what you see in this video frame (1-2 sentences). Focus on: text/slides, diagrams, people, actions.`;\n    const result = await callGroqVision(base64, prompt, groqKey);\n    timeline.push({\n      frame: i + 1,\n      file: sampleFrames[i],\n      description: result.choices?.[0]?.message?.content || 'N/A'\n    });\n  } catch(e) {\n    timeline.push({ frame: i + 1, file: sampleFrames[i], description: `Error: ${e.message}` });\n  }\n}\nconst overallSummary = timeline.map((t, i) => `Frame ${t.frame}: ${t.description}`).join('\\n');\nreturn [{ json: {\n  video_id: videoData.video_id,\n  title: videoData.title,\n  frame_count: timeline.length,\n  timeline,\n  summary: overallSummary,\n  model_used: 'llama-4-scout'\n}}];\n"
+      }
+    },
+    {
+      "id": "pg_store",
+      "name": "Store Frames Analysis",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO youtube_analyses (video_id, output_type, content, model_used)\nVALUES (\n  '{{ $json.video_id }}',\n  'frames',\n  '{{ JSON.stringify($json).replace(/'/g, \"''\") }}',\n  '{{ $json.model_used }}'\n) ON CONFLICT (video_id, output_type) DO UPDATE\nSET content=EXCLUDED.content, model_used=EXCLUDED.model_used, created_at=NOW()\nRETURNING video_id;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code_result",
+      "name": "Format Frames Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst data = $('Analyze Frames with Vision').first().json;\nconst TOKEN_LIMIT = 16000;\nconst content = JSON.stringify(data);\nconst result = content.length > TOKEN_LIMIT\n  ? { ...data, timeline: data.timeline.slice(0, 10) }\n  : data;\nreturn [{ json: result }];\n"
+      }
+    },
+    {
+      "id": "parse-input-node",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\nif (!q.url && q.input) q.url = q.input;\nif (!q.video_id && q.input) q.video_id = q.input;\nreturn [{ json: q }];"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Frames Cache": {
+      "main": [
+        [
+          {
+            "node": "Frames Cached?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Frames Cached?": {
+      "main": [
+        [
+          {
+            "node": "Return Cached Frames",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Video Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Video Info": {
+      "main": [
+        [
+          {
+            "node": "Extract Frames",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Frames": {
+      "main": [
+        [
+          {
+            "node": "Analyze Frames with Vision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Frames with Vision": {
+      "main": [
+        [
+          {
+            "node": "Store Frames Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Frames Analysis": {
+      "main": [
+        [
+          {
+            "node": "Format Frames Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Check Frames Cache",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "pinData": null
+}

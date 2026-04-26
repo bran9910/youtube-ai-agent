@@ -1,0 +1,105 @@
+{
+  "name": "tool_get_raw_transcript",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "pg1",
+      "name": "Get Transcript",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT video_id, title, transcript_raw, length(transcript_raw) as char_count\nFROM youtube_videos WHERE video_id = '{{ $('Parse Input').first().json.video_id }}' LIMIT 1;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code1",
+      "name": "Format Transcript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nif (!row.transcript_raw) {\n  return [{ json: { error: `Video ${q.video_id} not found or has no transcript. Run ingest_video first.` } }];\n}\nconst charCount = row.char_count || row.transcript_raw.length;\nconst estimatedTokens = Math.round(charCount / 4);\nconst TOKEN_LIMIT = 60000;\nconst transcript = row.transcript_raw.length > TOKEN_LIMIT\n  ? row.transcript_raw.substring(0, TOKEN_LIMIT) + '\\n\\n[TRUNCATED - too large]'\n  : row.transcript_raw;\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title,\n  char_count: charCount,\n  estimated_tokens: estimatedTokens,\n  truncated: row.transcript_raw.length > TOKEN_LIMIT,\n  transcript\n}}];\n"
+      }
+    },
+    {
+      "id": "parse-input-node",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\nif (!q.url && q.input) q.url = q.input;\nif (!q.video_id && q.input) q.video_id = q.input;\nreturn [{ json: q }];"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Transcript": {
+      "main": [
+        [
+          {
+            "node": "Format Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Get Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "pinData": null
+}

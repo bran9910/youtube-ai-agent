@@ -1,0 +1,105 @@
+{
+  "name": "tool_search_videos",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "pg1",
+      "name": "Search Videos DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  v.video_id, v.title, v.uploader, v.duration, v.status,\n  ts_rank(to_tsvector('english', COALESCE(v.transcript_raw,'') || ' ' || COALESCE(v.title,'')), plainto_tsquery('english', '{{ $('Parse Input').first().json.query }}')) as rank\nFROM youtube_videos v\nWHERE to_tsvector('english', COALESCE(v.transcript_raw,'') || ' ' || COALESCE(v.title,'')) @@ plainto_tsquery('english', '{{ $('Parse Input').first().json.query }}')\n  OR v.title ILIKE '%{{ $('Parse Input').first().json.query }}%'\nORDER BY rank DESC\nLIMIT 10;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code1",
+      "name": "Format Search Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst items = $input.all();\nconst q = $('Parse Input').first().json || {};\nconst results = items.map(i => ({\n  video_id: i.json.video_id,\n  title: i.json.title,\n  uploader: i.json.uploader,\n  duration: i.json.duration,\n  status: i.json.status,\n  rank: i.json.rank\n}));\nreturn [{ json: { query: q.query, count: results.length, results } }];\n"
+      }
+    },
+    {
+      "id": "parse-input-node",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\nif (!q.url && q.input) q.url = q.input;\nif (!q.video_id && q.input) q.video_id = q.input;\nif (!q.query && q.input) q.query = q.input;\nreturn [{ json: q }];"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Videos DB": {
+      "main": [
+        [
+          {
+            "node": "Format Search Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Search Videos DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "pinData": null
+}

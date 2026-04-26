@@ -1,0 +1,154 @@
+{
+  "name": "tool_compare_videos",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "code_parse",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try {\n    q = JSON.parse(raw);\n  } catch(e) {\n    q = { input: raw };\n  }\n} else {\n  q = raw || {};\n}\n\n// Extract video_ids: YouTube IDs are exactly 11 chars [a-zA-Z0-9_-]\nif (!q.video_ids) {\n  const src = q.input || '';\n  const matches = [];\n  const re = /\\b([a-zA-Z0-9_-]{11})\\b/g;\n  let m;\n  while ((m = re.exec(src)) !== null) matches.push(m[1]);\n  q.video_ids = matches.length > 0 ? matches : (q.video_id ? [q.video_id] : []);\n}\n\n// Extract question: look for \"question:\" keyword first, else strip video IDs\nif (!q.question) {\n  const src = q.input || '';\n  const qKeyword = src.match(/question\\s*[:\\-]\\s*(.+)/i);\n  if (qKeyword) {\n    q.question = qKeyword[1].trim();\n  } else {\n    q.question = src.replace(/\\b[a-zA-Z0-9_-]{11}\\b/g, '').replace(/[,\\s]+/g, ' ').trim();\n  }\n}\n\nreturn [{ json: q }];"
+      }
+    },
+    {
+      "id": "pg_summaries",
+      "name": "Fetch Video Summaries",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT v.video_id, v.title, v.uploader, a.content as summary\nFROM youtube_videos v\nLEFT JOIN youtube_analyses a ON a.video_id = v.video_id AND a.output_type = 'global'\nWHERE v.video_id = ANY(ARRAY['{{ $json.video_ids.join(\"', '\") }}']::text[]);",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code_prompt",
+      "name": "Build Compare Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst items = $input.all();\nconst parseInput = $('Parse Input').first().json;\nif (items.length === 0 || items.every(i => !i.json.video_id)) {\n  throw new Error('No videos found. Run ingest_video first for all video IDs.');\n}\nconst videoSections = items.map(i => {\n  const summary = i.json.summary || 'No summary available - video may not be ingested.';\n  return `## ${i.json.title} (ID: ${i.json.video_id})\\nUploader: ${i.json.uploader}\\n\\nSummary:\\n${summary.substring(0, 3000)}`;\n}).join('\\n\\n---\\n\\n');\nreturn [{ json: {\n  messages: [\n    { role: 'system', content: 'You are an expert content analyst. Compare videos objectively and highlight similarities, differences, and unique insights.' },\n    { role: 'user', content: `Question: ${parseInput.question}\\n\\nVideos to compare:\\n\\n${videoSections}` }\n  ],\n  video_ids: parseInput.video_ids,\n  question: parseInput.question\n}}];\n"
+      }
+    },
+    {
+      "id": "http_groq",
+      "name": "Groq Compare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const prep = $input.first().json;\nconst https = require('https');\nconst body = JSON.stringify({\n  model: prep.model || 'llama-3.3-70b-versatile',\n  messages: prep.messages,\n  max_tokens: prep.max_tokens || 4096\n});\nconst result = await new Promise((resolve, reject) => {\n  const req = https.request({\n    hostname: 'api.groq.com',\n    path: '/openai/v1/chat/completions',\n    method: 'POST',\n    headers: {\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer YOUR_GROQ_API_KEY',\n      'Content-Length': Buffer.byteLength(body)\n    }\n  }, (res) => {\n    let data = '';\n    res.on('data', chunk => data += chunk);\n    res.on('end', () => { try { resolve(JSON.parse(data)); } catch(e) { reject(e); } });\n  });\n  req.on('error', reject);\n  req.write(body);\n  req.end();\n});\nreturn [{ json: result }];",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "code_result",
+      "name": "Format Comparison",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst groqResp = $input.first().json;\nconst prompt = $('Build Compare Prompt').first().json;\nconst content = groqResp.choices?.[0]?.message?.content || '';\nreturn [{ json: {\n  video_ids: prompt.video_ids,\n  question: prompt.question,\n  comparison: content,\n  model_used: groqResp.model,\n  tokens_used: groqResp.usage?.total_tokens || 0\n}}];\n"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Fetch Video Summaries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Video Summaries": {
+      "main": [
+        [
+          {
+            "node": "Build Compare Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Compare Prompt": {
+      "main": [
+        [
+          {
+            "node": "Groq Compare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Compare": {
+      "main": [
+        [
+          {
+            "node": "Format Comparison",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "pinData": null
+}

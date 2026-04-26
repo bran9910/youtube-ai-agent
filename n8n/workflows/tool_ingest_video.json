@@ -1,0 +1,533 @@
+{
+  "name": "tool_ingest_video",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "code_validate",
+      "name": "Validate URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst q = $('Parse Input').first().json || {};\nconst url = q.url || '';\nconst m = url.match(/(?:v=|youtu\\.be\\/|shorts\\/)([a-zA-Z0-9_-]{11})/);\nif (!m) throw new Error(`Invalid YouTube URL: ${url}`);\nreturn [{ json: { url, video_id: m[1] } }];\n"
+      }
+    },
+    {
+      "id": "pg_check",
+      "name": "Check Existing Video",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT video_id, title, status FROM youtube_videos WHERE video_id = '{{ $json.video_id }}' LIMIT 1;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "if_exists",
+      "name": "Already Ingested?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.video_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "code_cached",
+      "name": "Return Cached Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "\nconst row = $input.first().json;\nconst v = $('Validate URL').first().json;\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title,\n  status: row.status,\n  cached: true,\n  message: `Video already ingested: ${row.title}`\n}}];\n"
+      }
+    },
+    {
+      "id": "code_meta",
+      "name": "Get Video Metadata",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst { execSync } = require('child_process');\nconst v = $('Validate URL').first().json;\nconst dataDir = '/data/youtube';\nlet stdout = '', stderr = '';\ntry {\n  stdout = execSync(`yt-dlp --js-runtimes node --remote-components ejs:github --cookies /tmp/yt-cookies.txt --dump-json --no-playlist \"${v.url}\" 2>/dev/null`, {encoding:'utf8', maxBuffer:10*1024*1024, timeout:60000});\n} catch(e) {\n  stdout = (e.stdout||'').toString('utf8');\n  stderr = e.message;\n}\nlet meta = {};\ntry { meta = JSON.parse(stdout.trim().split('\\n')[0]); } catch(e) {}\nif (!meta.id) {\n  return [{ json: { video_id: v.video_id, title: v.video_id, uploader: 'Unknown', duration: 0, url: v.url, data_dir: dataDir } }];\n}\nconst maxDuration = parseInt('7200');\nif (meta.duration > maxDuration) {\n  throw new Error(`Video too long: ${meta.duration}s (max: ${maxDuration}s)`);\n}\nreturn [{ json: {\n  video_id: meta.id,\n  title: (meta.title || v.video_id).replace(/'/g, \"''\"),\n  uploader: (meta.uploader || 'Unknown').replace(/'/g, \"''\"),\n  duration: meta.duration || 0,\n  url: v.url,\n  data_dir: dataDir\n}}];\n"
+      }
+    },
+    {
+      "id": "code_download",
+      "name": "Download Audio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst { execSync } = require('child_process');\nconst meta = $input.first().json;\nconst videoDir = `${meta.data_dir}/${meta.video_id}`;\nlet stdout = '', stderr = '';\ntry {\n  stdout = execSync(`mkdir -p \"${videoDir}\" && yt-dlp --js-runtimes node --remote-components ejs:github --cookies /tmp/yt-cookies.txt -x --audio-format mp3 --audio-quality 5 -o \"${videoDir}/audio.%(ext)s\" \"${meta.url}\" 2>&1 | tail -5`, {encoding:'utf8', maxBuffer:5*1024*1024, timeout:600000});\n} catch(e) {\n  stdout = (e.stdout||'').toString('utf8');\n  stderr = e.message;\n}\nreturn [{ json: { ...meta, audio_dir: videoDir, download_log: stdout.trim() } }];\n"
+      }
+    },
+    {
+      "id": "code_subtitles",
+      "name": "Try Download Subtitles",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst { execSync } = require('child_process');\nconst meta = $input.first().json;\nlet stdout = '', stderr = '';\ntry {\n  stdout = execSync(`yt-dlp --js-runtimes node --remote-components ejs:github --cookies /tmp/yt-cookies.txt --write-auto-subs --skip-download --sub-format vtt --sub-langs en -o \"${meta.audio_dir}/subs.%(ext)s\" \"${meta.url}\" 2>&1 | tail -3`, {encoding:'utf8', maxBuffer:2*1024*1024, timeout:60000});\n} catch(e) {\n  stdout = (e.stdout||'').toString('utf8');\n}\nreturn [{ json: { ...meta, subtitle_log: stdout.trim() } }];\n"
+      }
+    },
+    {
+      "id": "code_transcript",
+      "name": "Transcribe Audio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst { execSync, spawnSync } = require('child_process');\nconst fs = require('fs');\nconst meta = $input.first().json;\n// Check for subtitle file first\nconst subFiles = ['en.vtt','en-orig.vtt','en-US.vtt'].map(f => `${meta.audio_dir}/subs.${f.split('.')[0]}.vtt`);\nconst vttFile = subFiles.find(f => { try { return fs.existsSync(f); } catch(e) { return false; } });\nif (vttFile) {\n  try {\n    const vtt = fs.readFileSync(vttFile, 'utf8');\n    const lines = vtt.split('\\n').filter(l => l && !l.startsWith('WEBVTT') && !l.startsWith('NOTE') && !l.match(/^[0-9]+$/) && !l.match(/^\\d{2}:\\d{2}/) && l.trim());\n    const transcript = lines.join(' ').replace(/\\s+/g,' ').trim();\n    return [{ json: { ...meta, transcript, source: 'subtitles' } }];\n  } catch(e) {}\n}\n// Find audio file\nlet audioFile = null;\ntry {\n  const files = fs.readdirSync(meta.audio_dir);\n  const audio = files.find(f => f.startsWith('audio.') && (f.endsWith('.mp3')||f.endsWith('.m4a')||f.endsWith('.webm')));\n  if (audio) audioFile = `${meta.audio_dir}/${audio}`;\n} catch(e) {}\nif (!audioFile) {\n  return [{ json: { ...meta, transcript: '[Audio download failed - no audio file found]', source: 'error' } }];\n}\n// Transcribe with Groq Whisper\nconst fileSize = fs.statSync(audioFile).size;\nif (fileSize > 24 * 1024 * 1024) {\n  return [{ json: { ...meta, transcript: '[Audio file too large for Whisper - max 24MB]', source: 'error' } }];\n}\nreturn [{ json: { ...meta, audio_file: audioFile, needs_whisper: true, source: 'whisper' } }];\n"
+      }
+    },
+    {
+      "id": "if_whisper",
+      "name": "Needs Whisper?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.needs_whisper }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "http_whisper",
+      "name": "Call Groq Whisper",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        50
+      ],
+      "parameters": {
+        "jsCode": "const meta = $input.first().json;\nconst fs = require('fs');\nconst https = require('https');\nconst path = require('path');\n\nconst audioFile = meta.audio_file;\nconst fileBuffer = fs.readFileSync(audioFile);\nconst fileName = path.basename(audioFile);\nconst boundary = '----FormBoundary' + Date.now().toString(16);\n\nconst parts = [];\nparts.push(Buffer.from(\n  '--' + boundary + '\\r\\n' +\n  'Content-Disposition: form-data; name=\"model\"\\r\\n\\r\\n' +\n  'whisper-large-v3\\r\\n'\n));\nparts.push(Buffer.from(\n  '--' + boundary + '\\r\\n' +\n  'Content-Disposition: form-data; name=\"response_format\"\\r\\n\\r\\n' +\n  'text\\r\\n'\n));\nparts.push(Buffer.from(\n  '--' + boundary + '\\r\\n' +\n  'Content-Disposition: form-data; name=\"file\"; filename=\"' + fileName + '\"\\r\\n' +\n  'Content-Type: audio/mpeg\\r\\n\\r\\n'\n));\nparts.push(fileBuffer);\nparts.push(Buffer.from('\\r\\n--' + boundary + '--\\r\\n'));\n\nconst body = Buffer.concat(parts);\n\nconst result = await new Promise((resolve, reject) => {\n  const req = https.request({\n    hostname: 'api.groq.com',\n    path: '/openai/v1/audio/transcriptions',\n    method: 'POST',\n    headers: {\n      'Authorization': 'Bearer YOUR_GROQ_API_KEY',\n      'Content-Type': 'multipart/form-data; boundary=' + boundary,\n      'Content-Length': body.length\n    }\n  }, (res) => {\n    let data = '';\n    res.on('data', chunk => data += chunk);\n    res.on('end', () => resolve(data));\n  });\n  req.on('error', reject);\n  req.write(body);\n  req.end();\n});\n\nreturn [{ json: { text: result } }];",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "code_whisper_text",
+      "name": "Set Whisper Transcript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        50
+      ],
+      "parameters": {
+        "jsCode": "\nconst whisperResp = $input.first().json;\nconst prev = $('Transcribe Audio').first().json;\nconst transcript = typeof whisperResp === 'string' ? whisperResp : (whisperResp.text || '');\nreturn [{ json: { ...prev, transcript, needs_whisper: false } }];\n"
+      }
+    },
+    {
+      "id": "code_summary_prep",
+      "name": "Prepare Global Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst data = $input.first().json;\nconst MAX_CHARS = 80000;\nconst transcript = (data.transcript || '').substring(0, MAX_CHARS);\nreturn [{ json: {\n  ...data,\n  summary_messages: [\n    { role: 'system', content: 'Create a concise summary (~200 words) of this video transcript. Include: main topic, key points, conclusions.' },\n    { role: 'user', content: `Title: ${data.title}\\n\\nTranscript:\\n${transcript}` }\n  ]\n}}];\n"
+      }
+    },
+    {
+      "id": "http_summary",
+      "name": "Groq Global Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst https = require('https');\nconst data = $input.first().json;\nconst GROQ_KEY = 'YOUR_GROQ_API_KEY';\n\nasync function callGroq(messages) {\n  return new Promise((resolve, reject) => {\n    const body = JSON.stringify({\n      model: 'llama-3.3-70b-versatile',\n      messages,\n      max_tokens: 1024\n    });\n    const req = https.request({\n      hostname: 'api.groq.com',\n      path: '/openai/v1/chat/completions',\n      method: 'POST',\n      headers: {\n        'Authorization': `Bearer ${GROQ_KEY}`,\n        'Content-Type': 'application/json',\n        'Content-Length': Buffer.byteLength(body)\n      }\n    }, res => {\n      let d = '';\n      res.on('data', c => d += c);\n      res.on('end', () => {\n        try { resolve(JSON.parse(d)); } catch(e) { resolve({choices: [{message: {content: d.substring(0,500)}}]}); }\n      });\n    });\n    req.on('error', reject);\n    req.write(body);\n    req.end();\n  });\n}\n\nconst result = await callGroq(data.summary_messages || []);\nconst summary = result.choices?.[0]?.message?.content || '';\nreturn [{ json: { ...data, choices: result.choices, global_summary: summary } }];\n"
+      }
+    },
+    {
+      "id": "code_parse_summary",
+      "name": "Parse Summary Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst data = $input.first().json;\nconst summary = data.global_summary || '';\nreturn [{ json: { ...data, global_summary: summary } }];\n"
+      }
+    },
+    {
+      "id": "pg_insert_video",
+      "name": "Insert Video to DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO youtube_videos (video_id, url, title, uploader, duration, transcript_raw, status)\nVALUES (\n  '{{ $json.video_id }}',\n  '{{ $json.url }}',\n  '{{ $json.title }}',\n  '{{ $json.uploader }}',\n  {{ $json.duration }},\n  '{{ ($json.transcript || '').replace(/'/g, \"''\") }}',\n  'ready'\n) ON CONFLICT (video_id) DO UPDATE\nSET title=EXCLUDED.title, transcript_raw=EXCLUDED.transcript_raw, status='ready', updated_at=NOW()\nRETURNING video_id, title;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "pg_insert_summary",
+      "name": "Insert Global Analysis",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        3400,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO youtube_analyses (video_id, output_type, content, model_used)\nVALUES (\n  '{{ $('Parse Summary Response').first().json.video_id }}',\n  'global',\n  '{{ $('Parse Summary Response').first().json.global_summary.replace(/'/g, \"''\") }}',\n  'llama-3.3-70b-versatile'\n) ON CONFLICT (video_id, output_type) DO UPDATE\nSET content=EXCLUDED.content, created_at=NOW()\nRETURNING video_id;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code_final",
+      "name": "Format Ingest Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3600,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst data = $('Parse Summary Response').first().json;\nreturn [{ json: {\n  video_id: data.video_id,\n  title: data.title,\n  uploader: data.uploader,\n  duration: data.duration,\n  transcript_source: data.source || 'unknown',\n  summary_preview: (data.global_summary || '').substring(0, 300),\n  status: 'ready',\n  message: `Successfully ingested: ${data.title}`\n}}];\n"
+      }
+    },
+    {
+      "id": "parse-input-node",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\nif (!q.url && q.input) q.url = q.input;\nif (!q.video_id && q.input) q.video_id = q.input;\nreturn [{ json: q }];"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate URL": {
+      "main": [
+        [
+          {
+            "node": "Check Existing Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Existing Video": {
+      "main": [
+        [
+          {
+            "node": "Already Ingested?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Ingested?": {
+      "main": [
+        [
+          {
+            "node": "Return Cached Info",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Video Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Video Metadata": {
+      "main": [
+        [
+          {
+            "node": "Download Audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Audio": {
+      "main": [
+        [
+          {
+            "node": "Try Download Subtitles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try Download Subtitles": {
+      "main": [
+        [
+          {
+            "node": "Transcribe Audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe Audio": {
+      "main": [
+        [
+          {
+            "node": "Needs Whisper?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Whisper?": {
+      "main": [
+        [
+          {
+            "node": "Call Groq Whisper",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Global Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Groq Whisper": {
+      "main": [
+        [
+          {
+            "node": "Set Whisper Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Whisper Transcript": {
+      "main": [
+        [
+          {
+            "node": "Prepare Global Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Global Summary": {
+      "main": [
+        [
+          {
+            "node": "Groq Global Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Global Summary": {
+      "main": [
+        [
+          {
+            "node": "Parse Summary Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Summary Response": {
+      "main": [
+        [
+          {
+            "node": "Insert Video to DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Video to DB": {
+      "main": [
+        [
+          {
+            "node": "Insert Global Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Global Analysis": {
+      "main": [
+        [
+          {
+            "node": "Format Ingest Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Cached Info": {
+      "main": [
+        []
+      ]
+    },
+    "Format Ingest Response": {
+      "main": [
+        []
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Validate URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "pinData": null
+}

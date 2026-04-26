@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "youtube-agent": {
+      "url": "${N8N_VPS_URL}/mcp/youtube-agent",
+      "headers": {
+        "Authorization": "Bearer ${N8N_MCP_TOKEN}"
+      },
+      "transport": "streamable-http"
+    }
+  }
+}

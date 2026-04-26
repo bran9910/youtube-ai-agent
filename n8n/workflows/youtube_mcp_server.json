@@ -1,0 +1,299 @@
+{
+  "name": "YouTube MCP Server",
+  "nodes": [
+    {
+      "id": "mcp-trigger",
+      "name": "MCP Server Trigger",
+      "type": "@n8n/n8n-nodes-langchain.mcpTrigger",
+      "typeVersion": 2,
+      "position": [
+        600,
+        300
+      ],
+      "webhookId": "youtube-agent",
+      "parameters": {
+        "path": "youtube-agent",
+        "authentication": "bearerAuth"
+      },
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "jOvOvOj7oiPDtDYZ",
+          "name": "YouTube MCP Bearer"
+        }
+      }
+    },
+    {
+      "id": "tool-ingest_video",
+      "name": "Tool: ingest_video",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.1,
+      "position": [
+        200,
+        -200
+      ],
+      "parameters": {
+        "name": "ingest_video",
+        "description": "Download, transcribe, and store a YouTube video. Call this first for any new YouTube URL.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "bLo7JTkXILSEEZx0",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToAutoMatch": false
+        }
+      }
+    },
+    {
+      "id": "tool-get_summary",
+      "name": "Tool: get_summary",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.1,
+      "position": [
+        400,
+        -200
+      ],
+      "parameters": {
+        "name": "get_summary",
+        "description": "Generate or retrieve a summary of an ingested video. Types: global (~300 words), detailed (chapters), book (long-form).",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "Ml2Ek4dxIlX1xHtx",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToAutoMatch": false
+        }
+      }
+    },
+    {
+      "id": "tool-analyze_frames",
+      "name": "Tool: analyze_frames",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.1,
+      "position": [
+        600,
+        -200
+      ],
+      "parameters": {
+        "name": "analyze_frames",
+        "description": "Extract and analyze video frames using vision AI. Use only when visual content matters.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "DyPtAWlLXMnauRFX",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToAutoMatch": false
+        }
+      }
+    },
+    {
+      "id": "tool-search_videos",
+      "name": "Tool: search_videos",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.1,
+      "position": [
+        800,
+        -200
+      ],
+      "parameters": {
+        "name": "search_videos",
+        "description": "Full-text search across all ingested video transcripts and titles.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "uz5P4UwFL2GRIB5H",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToAutoMatch": false
+        }
+      }
+    },
+    {
+      "id": "tool-list_videos",
+      "name": "Tool: list_videos",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.1,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "name": "list_videos",
+        "description": "List all ingested videos with pagination.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "bHzJAvwLhMMfWXmm",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToAutoMatch": false
+        }
+      }
+    },
+    {
+      "id": "tool-get_raw_transcript",
+      "name": "Tool: get_raw_transcript",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.1,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "name": "get_raw_transcript",
+        "description": "Retrieve the full raw transcript of a video. WARNING: Can be 20K+ tokens.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "tbyhRjqTblisn7mS",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToAutoMatch": false
+        }
+      }
+    },
+    {
+      "id": "tool-compare_videos",
+      "name": "Tool: compare_videos",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.1,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "name": "compare_videos",
+        "description": "Compare multiple ingested videos on a specific question. Max 5 videos.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "OS4g6fjx16qgwVpU",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToAutoMatch": false
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Tool: ingest_video": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: get_summary": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: analyze_frames": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: search_videos": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: list_videos": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: get_raw_transcript": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: compare_videos": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Trigger",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": null
+}

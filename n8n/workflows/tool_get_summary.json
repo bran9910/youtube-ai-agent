@@ -1,0 +1,315 @@
+{
+  "name": "tool_get_summary",
+  "nodes": [
+    {
+      "id": "trigger",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "pg_cache",
+      "name": "Check Summary Cache",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT a.content, a.model_used, a.tokens_used, v.title\nFROM youtube_analyses a\nJOIN youtube_videos v ON v.video_id = a.video_id\nWHERE a.video_id = '{{ $('Parse Input').first().json.video_id }}'\n  AND a.output_type = '{{ $('Parse Input').first().json.type || 'global' }}'\nORDER BY a.created_at DESC LIMIT 1;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "if_cache",
+      "name": "Cache Hit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.content }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "code_cached",
+      "name": "Return Cached Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nconst TOKEN_LIMIT = 16000;\nconst content = row.content || '';\nconst truncated = content.length > TOKEN_LIMIT;\nreturn [{ json: {\n  video_id: q.video_id,\n  type: q.type || 'global',\n  title: row.title,\n  cached: true,\n  content: truncated ? content.substring(0, TOKEN_LIMIT) + '\\n\\n[TRUNCATED]' : content,\n  model_used: row.model_used,\n  tokens_used: row.tokens_used\n}}];\n"
+      }
+    },
+    {
+      "id": "pg_transcript",
+      "name": "Fetch Transcript",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        800,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT video_id, title, transcript_raw, duration FROM youtube_videos WHERE video_id = '{{ $('Parse Input').first().json.video_id }}' LIMIT 1;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code_prepare",
+      "name": "Prepare Summary Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nif (!row.transcript_raw) {\n  throw new Error(`Video ${q.video_id} not found or has no transcript. Run ingest_video first.`);\n}\nconst summaryType = q.type || 'global';\nconst prompts = {\n  global: 'Create a concise summary (~300 words) covering: main topic, key points, conclusions.',\n  detailed: 'Create a detailed chapter-by-chapter analysis with timestamps, key insights, and quotes.',\n  book: 'Write a comprehensive long-form article based on this transcript as if writing a book chapter.'\n};\nconst prompt = prompts[summaryType] || prompts.global;\nconst MAX_CHARS = 120000;\nconst transcript = row.transcript_raw.length > MAX_CHARS\n  ? row.transcript_raw.substring(0, MAX_CHARS) + '\\n[TRUNCATED]'\n  : row.transcript_raw;\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title,\n  summary_type: summaryType,\n  messages: [\n    { role: 'system', content: prompt },\n    { role: 'user', content: `Title: ${row.title}\\n\\nTranscript:\\n${transcript}` }\n  ]\n}}];\n"
+      }
+    },
+    {
+      "id": "http_groq",
+      "name": "Groq Generate Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const prep = $input.first().json;\nconst https = require('https');\nconst body = JSON.stringify({\n  model: prep.model || 'llama-3.3-70b-versatile',\n  messages: prep.messages,\n  max_tokens: prep.max_tokens || 4096\n});\nconst result = await new Promise((resolve, reject) => {\n  const req = https.request({\n    hostname: 'api.groq.com',\n    path: '/openai/v1/chat/completions',\n    method: 'POST',\n    headers: {\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer YOUR_GROQ_API_KEY',\n      'Content-Length': Buffer.byteLength(body)\n    }\n  }, (res) => {\n    let data = '';\n    res.on('data', chunk => data += chunk);\n    res.on('end', () => { try { resolve(JSON.parse(data)); } catch(e) { reject(e); } });\n  });\n  req.on('error', reject);\n  req.write(body);\n  req.end();\n});\nreturn [{ json: result }];",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "code_aggregate",
+      "name": "Extract Summary Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst groqResp = $input.first().json;\nconst prep = $('Prepare Summary Request').first().json;\nconst content = groqResp.choices?.[0]?.message?.content || '';\nconst usage = groqResp.usage || {};\nreturn [{ json: {\n  video_id: prep.video_id,\n  summary_type: prep.summary_type,\n  content,\n  model_used: groqResp.model || 'llama-3.3-70b-versatile',\n  tokens_used: usage.total_tokens || 0\n}}];\n"
+      }
+    },
+    {
+      "id": "pg_store",
+      "name": "Store Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO youtube_analyses (video_id, output_type, content, model_used, tokens_used)\nVALUES (\n  '{{ $json.video_id }}',\n  '{{ $json.summary_type }}',\n  '{{ $json.content.replace(/'/g, \"''\") }}',\n  '{{ $json.model_used }}',\n  {{ $json.tokens_used }}\n) ON CONFLICT (video_id, output_type) DO UPDATE\nSET content = EXCLUDED.content, model_used = EXCLUDED.model_used,\n    tokens_used = EXCLUDED.tokens_used, created_at = NOW()\nRETURNING video_id, output_type, tokens_used;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ci2gapQ7QSnXMzIK",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "id": "code_new",
+      "name": "Return New Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        100
+      ],
+      "parameters": {
+        "jsCode": "\nconst agg = $('Extract Summary Content').first().json;\nconst q = $('Parse Input').first().json || {};\nconst TOKEN_LIMIT = 16000;\nconst content = agg.content || '';\nconst truncated = content.length > TOKEN_LIMIT;\nreturn [{ json: {\n  video_id: agg.video_id,\n  type: agg.summary_type,\n  cached: false,\n  content: truncated ? content.substring(0, TOKEN_LIMIT) + '\\n\\n[TRUNCATED]' : content,\n  model_used: agg.model_used,\n  tokens_used: agg.tokens_used\n}}];\n"
+      }
+    },
+    {
+      "id": "parse-input-node",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\n\n// Extract video_id: YouTube IDs are exactly 11 chars [a-zA-Z0-9_-]\nif (!q.video_id && q.input) {\n  const m = q.input.match(/\\b([a-zA-Z0-9_-]{11})\\b/);\n  q.video_id = m ? m[1] : q.input;\n}\n\n// Extract summary type: global (default), detailed, book\nif (!q.type && q.input) {\n  const t = q.input.match(/\\b(global|detailed|book)\\b/i);\n  q.type = t ? t[1].toLowerCase() : 'global';\n}\n\nif (!q.url && q.input) q.url = q.input;\nreturn [{ json: q }];"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Summary Cache": {
+      "main": [
+        [
+          {
+            "node": "Cache Hit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cache Hit?": {
+      "main": [
+        [
+          {
+            "node": "Return Cached Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Transcript": {
+      "main": [
+        [
+          {
+            "node": "Prepare Summary Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Summary Request": {
+      "main": [
+        [
+          {
+            "node": "Groq Generate Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Generate Summary": {
+      "main": [
+        [
+          {
+            "node": "Extract Summary Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Summary Content": {
+      "main": [
+        [
+          {
+            "node": "Store Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Summary": {
+      "main": [
+        [
+          {
+            "node": "Return New Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Cached Summary": {
+      "main": [
+        []
+      ]
+    },
+    "Return New Summary": {
+      "main": [
+        []
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Check Summary Cache",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "callerPolicy": "any"
+  },
+  "staticData": null,
+  "pinData": null
+}
