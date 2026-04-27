@@ -313,6 +313,12 @@ yt-dlp --js-runtimes node --remote-components ejs:github --cookies /tmp/yt-cooki
 - [ ] Auto-delete audio files after transcription
 - [ ] Ollama fallback when Groq rate limits are hit
 
+### Alternative - Local Hosting (Fallback Strategy)
+Si les limites des API gratuites (Groq Whisper) sont atteintes (~2h de vidéo/jour), le projet prévoit une transition vers l'auto-hébergement :
+- **Target :** Migration vers `Faster-Whisper` en local sur le VPS.
+- **Hardware requis :** Upgrade vers 4 CPU Cores / 8 Go RAM (permet la transcription en temps réel avec le modèle `Small` ou `Medium`).
+- **Bénéfice :** Transcription illimitée 24h/24 sans dépendance aux clés API tierces.
+
 ---
 
 ## License

@@ -77,7 +77,7 @@
         -100
       ],
       "parameters": {
-        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nconst TOKEN_LIMIT = 16000;\nconst content = row.content || '';\nconst truncated = content.length > TOKEN_LIMIT;\nreturn [{ json: {\n  video_id: q.video_id,\n  type: q.type || 'global',\n  title: row.title,\n  cached: true,\n  content: truncated ? content.substring(0, TOKEN_LIMIT) + '\\n\\n[TRUNCATED]' : content,\n  model_used: row.model_used,\n  tokens_used: row.tokens_used\n}}];\n"
+        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nconst TOKEN_LIMIT = 16000;\nconst content = row.content || '';\nconst truncated = content.length > TOKEN_LIMIT;\nconst returnedType = q.type || 'global';\n\n// If this is a global cache hit, add a hint for the agent\nlet hint = '';\nif (returnedType === 'global') {\n  hint = '\\n\\n[Hint: For a detailed chapter-by-chapter summary, call with type:detailed or include \"detailed\" in input]';\n}\n\nreturn [{ json: {\n  video_id: q.video_id,\n  type: returnedType,\n  title: row.title,\n  cached: true,\n  content: (truncated ? content.substring(0, TOKEN_LIMIT) + '\\n\\n[TRUNCATED]' : content) + hint,\n  model_used: row.model_used,\n  tokens_used: row.tokens_used\n}}];\n"
       }
     },
     {
@@ -138,7 +138,7 @@
         100
       ],
       "parameters": {
-        "jsCode": "\nconst groqResp = $input.first().json;\nconst prep = $('Prepare Summary Request').first().json;\nconst content = groqResp.choices?.[0]?.message?.content || '';\nconst usage = groqResp.usage || {};\nreturn [{ json: {\n  video_id: prep.video_id,\n  summary_type: prep.summary_type,\n  content,\n  model_used: groqResp.model || 'llama-3.3-70b-versatile',\n  tokens_used: usage.total_tokens || 0\n}}];\n"
+        "jsCode": "\nconst groqResp = $input.first().json;\nconst prep = $('Prepare Summary Request').first().json;\n\n// Detect Groq API errors\nif (groqResp.error) {\n  throw new Error(`Groq API error: ${groqResp.error.message || JSON.stringify(groqResp.error)}`);\n}\n\nconst content = groqResp.choices?.[0]?.message?.content || '';\nif (!content) {\n  throw new Error('Groq returned empty content \u2014 possible rate limit or context overflow');\n}\n\nconst usage = groqResp.usage || {};\nreturn [{ json: {\n  video_id: prep.video_id,\n  summary_type: prep.summary_type,\n  content,\n  model_used: groqResp.model || 'llama-3.3-70b-versatile',\n  tokens_used: usage.total_tokens || 0\n}}];\n"
       }
     },
     {
@@ -185,7 +185,7 @@
         0
       ],
       "parameters": {
-        "jsCode": "const raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\n\n// Extract video_id: YouTube IDs are exactly 11 chars [a-zA-Z0-9_-]\nif (!q.video_id && q.input) {\n  const m = q.input.match(/\\b([a-zA-Z0-9_-]{11})\\b/);\n  q.video_id = m ? m[1] : q.input;\n}\n\n// Extract summary type: global (default), detailed, book\nif (!q.type && q.input) {\n  const t = q.input.match(/\\b(global|detailed|book)\\b/i);\n  q.type = t ? t[1].toLowerCase() : 'global';\n}\n\nif (!q.url && q.input) q.url = q.input;\nreturn [{ json: q }];"
+        "jsCode": "\nconst raw = $('When Executed by Another Workflow').first().json.query;\nlet q;\nif (typeof raw === 'string') {\n  try { q = JSON.parse(raw); } catch(e) { q = { input: raw }; }\n} else {\n  q = raw || {};\n}\n\n// Extract video_id: YouTube IDs are exactly 11 chars [a-zA-Z0-9_-]\nif (!q.video_id && q.input) {\n  const m = q.input.match(/\\b([a-zA-Z0-9_-]{11})\\b/);\n  q.video_id = m ? m[1] : q.input;\n}\n\n// Extract summary type \u2014 supports:\n// - explicit: type:detailed, type:book, type:global\n// - English keywords: detailed, book, global, chapter\n// - French keywords: d\u00e9taill\u00e9, chapitre, approfondi, livre, complet\nif (!q.type) {\n  const lower = (q.input || '').toLowerCase();\n  // explicit type:X syntax\n  const explicit = lower.match(/\\btype[=:]\\s*(global|detailed|book)\\b/);\n  if (explicit) {\n    q.type = explicit[1];\n  } else if (/\\b(detailed|d\u00e9taill\u00e9|chapter|chapitre|approfondi|par[\\s_-]chapitre|chapter.by.chapter)\\b/.test(lower)) {\n    q.type = 'detailed';\n  } else if (/\\b(book|livre|long|complet|comprehensive|article)\\b/.test(lower)) {\n    q.type = 'book';\n  } else {\n    const t = lower.match(/\\b(global|detailed|book)\\b/);\n    q.type = t ? t[1] : 'global';\n  }\n}\n\nif (!q.url && q.input) q.url = q.input;\nreturn [{ json: q }];\n"
       }
     }
   ],
@@ -310,6 +310,5 @@
   "settings": {
     "callerPolicy": "any"
   },
-  "staticData": null,
   "pinData": null
 }
