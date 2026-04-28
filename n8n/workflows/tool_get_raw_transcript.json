@@ -45,7 +45,7 @@
         0
       ],
       "parameters": {
-        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nif (!row.transcript_raw) {\n  return [{ json: { error: `Video ${q.video_id} not found or has no transcript. Run ingest_video first.` } }];\n}\nconst charCount = row.char_count || row.transcript_raw.length;\nconst estimatedTokens = Math.round(charCount / 4);\nconst TOKEN_LIMIT = 60000;\nconst transcript = row.transcript_raw.length > TOKEN_LIMIT\n  ? row.transcript_raw.substring(0, TOKEN_LIMIT) + '\\n\\n[TRUNCATED - too large]'\n  : row.transcript_raw;\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title,\n  char_count: charCount,\n  estimated_tokens: estimatedTokens,\n  truncated: row.transcript_raw.length > TOKEN_LIMIT,\n  transcript\n}}];\n"
+        "jsCode": "\nconst row = $input.first().json;\nconst q = $('Parse Input').first().json || {};\nif (!row.transcript_raw) {\n  return [{ json: { error: `Video ${q.video_id} not found or has no transcript. Run ingest_video first.` } }];\n}\nconst charCount = row.char_count || row.transcript_raw.length;\nconst estimatedTokens = Math.round(charCount / 4);\nconst transcript = row.transcript_raw;\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title,\n  char_count: charCount,\n  estimated_tokens: estimatedTokens,\n  transcript\n}}];\n"
       }
     },
     {
